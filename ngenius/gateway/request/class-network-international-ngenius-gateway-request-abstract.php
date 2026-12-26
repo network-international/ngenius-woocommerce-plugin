@@ -1,6 +1,6 @@
 <?php
 
-add_action('plugins_loaded', function() {
+add_action('plugins_loaded', function () {
     if (!defined('ABSPATH')) {
         exit;
     }
@@ -90,4 +90,40 @@ abstract class NetworkInternationalNgeniusGatewayRequestAbstract
      * @return array
      */
     abstract public function get_build_array($order);
+
+    /**
+     * Builds and returns the AFT token payload for a given order, or an empty
+     * array when AFT is disabled.
+     *
+     * The returned value is intended to be merged into the top-level `data`
+     * array of the payment request body under the key `aftInternationalData`.
+     *
+     * @param  WC_Order $order  The WooCommerce order being processed.
+     * @return array            AFT structured token payload, or [].
+     */
+    protected function get_aft_data( $order ): array {
+        if ( ! $this->config->is_aft_enabled() ) {
+            return [];
+        }
+
+        // Billing name: combine first + last name as stored on the order.
+        $billing_name = trim(
+            $order->get_billing_first_name() . ' ' . $order->get_billing_last_name()
+        );
+
+        // Retrieve AFT fields saved during process_payment validation.
+        $recipient_name = (string) $order->get_meta( '_ngenius_aft_recipient_name', true );
+        $aft_purpose    = (string) $order->get_meta( '_ngenius_aft_purpose', true );
+
+        return AFT_Helper::build_aft_tokens( [
+            'billing_name'       => $billing_name,
+            'billing_address'    => $order->get_billing_address_1(),
+            'billing_city'       => $order->get_billing_city(),
+            'billing_country'    => $order->get_billing_country(),
+            'recipient_name'     => $recipient_name,
+            'purpose_of_payment' => $aft_purpose,
+            'purpose_fallback'   => $this->config->get_aft_purpose_fallback(),
+            'payfac_name'        => $this->config->get_aft_payfac_name(),
+        ] );
+    }
 }

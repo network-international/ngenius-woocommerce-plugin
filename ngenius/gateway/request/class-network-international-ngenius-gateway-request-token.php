@@ -1,12 +1,12 @@
 <?php
 
-use \Ngenius\NgeniusCommon\NgeniusHTTPCommon;
-use \Ngenius\NgeniusCommon\NgeniusHTTPTransfer;
+use Ngenius\NgeniusCommon\NgeniusHTTPCommon;
+use Ngenius\NgeniusCommon\NgeniusHTTPTransfer;
 
 $f = dirname(__DIR__, 2);
 require_once "$f/vendor/autoload.php";
 
-add_action('plugins_loaded', function() {
+add_action('plugins_loaded', function () {
     if (!defined('ABSPATH')) {
         exit;
     }
@@ -51,12 +51,31 @@ class NetworkInternationalNgeniusGatewayRequestToken
         $httpTokenTransfer = new NgeniusHTTPTransfer($url, $this->config->get_http_version(), "POST");
         $httpTokenTransfer->setTokenHeaders($key);
 
-        $result = json_decode(NgeniusHTTPCommon::placeRequest($httpTokenTransfer));
+        try {
+            $raw    = (string)NgeniusHTTPCommon::placeRequest($httpTokenTransfer);
+            $result = json_decode($raw);
+        } catch (\Throwable $e) {
+            return new WP_Error('error', 'Unable to obtain access token: ' . $e->getMessage());
+        }
 
-        if (isset($result->access_token)) {
+        if ($result === null && $raw !== '') {
+            // A connection failure or timeout comes back from the library as plain error text.
+            wc_get_logger()->error(
+                '[N-Genius] Access token response was not valid JSON: '
+                . substr(wp_strip_all_tags($raw), 0, 300),
+                ['source' => 'ngenius']
+            );
+        }
+
+        if (isset($result->access_token) && is_string($result->access_token) && $result->access_token !== '') {
             return $result->access_token;
         } else {
-            $error_message = $result->errors[0]->message;
+            $errors        = is_object($result) && isset($result->errors) ? $result->errors : null;
+            $error_message = is_array($errors) && is_object($errors[0] ?? null) ? ($errors[0]->message ?? null) : null;
+
+            if (!is_string($error_message) || $error_message === '') {
+                $error_message = 'Unable to obtain access token';
+            }
 
             return new WP_Error('error', $error_message);
         }

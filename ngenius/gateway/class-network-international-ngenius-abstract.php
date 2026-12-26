@@ -1,6 +1,6 @@
 <?php
 
-add_action('plugins_loaded', function() {
+add_action('plugins_loaded', function () {
     if (!class_exists('WooCommerce')) {
         return;
     }
@@ -20,6 +20,7 @@ use Ngenius\NgeniusCommon\Processor\RefundProcessor;
 require_once dirname(__FILE__) . '/config/class-network-international-ngenius-gateway-config.php';
 require_once dirname(__FILE__) . '/request/class-network-international-ngenius-gateway-request-token.php';
 require_once dirname(__FILE__) . '/http/class-network-international-ngenius-gateway-http-abstract.php';
+require_once dirname(__FILE__) . '/class-network-international-ngenius-aft-helper.php';
 
 /**
  * Class NetworkInternationalNgeniusAbstract
@@ -52,7 +53,7 @@ class NetworkInternationalNgeniusAbstract extends WC_Payment_Gateway
      *
      * @var string
      */
-    private $message;
+    protected $message = '';
     public $id;
     public $icon;
     /**
@@ -174,6 +175,14 @@ class NetworkInternationalNgeniusAbstract extends WC_Payment_Gateway
 
         $response = $requestHttp->place_request($transferClass);
         $result   = $validator->validate($response);
+
+        if (isset($result['status']) && 'failed' === $result['status']) {
+            $this->message = $result['message'] ?? 'The void transaction failed.';
+            $order->add_order_note($this->message);
+
+            return;
+        }
+
         if ($result) {
             $data           = [];
             $data['status'] = $result['orderStatus'];
@@ -229,18 +238,54 @@ class NetworkInternationalNgeniusAbstract extends WC_Payment_Gateway
      * @param object $order
      * @param object $orderItem
      * @param float $amount
-     * @return bool|array
+     * @return bool|WP_Error
      */
     public function validateRefund($token, $config, $order, $orderItem, $amount)
     {
+        $log = wc_get_logger();
+        $ctx = ['source' => 'ngenius'];
+
+        if (is_wp_error($token)) {
+            $log->error('[N-Genius] validateRefund: access token request failed: ' . $token->get_error_message(), $ctx);
+
+            return new WP_Error(
+                'ngenius_refund_error',
+                __('Refund failed: unable to obtain an access token from the payment gateway.', 'ngenius')
+            );
+        }
+
         if ($token) {
             $config->set_token($token);
             $requestClass = new NetworkInternationalNgeniusGatewayRequestRefund($config);
             $requestHttp  = new NetworkInternationalNgeniusGatewayHttpRefund();
             $validator    = new NetworkInternationalNgeniusGatewayValidatorRefund();
-            $refundUrl    = $this->get_refund_url($orderItem->reference);
+
+            $log->debug(
+                '[N-Genius] validateRefund: order_id=' . $orderItem->order_id .
+                ' reference=' . $orderItem->reference .
+                ' amount=' . $amount .
+                ' currency=' . $orderItem->currency,
+                $ctx
+            );
+
+            $refundUrl = $this->get_refund_url($orderItem->reference);
+
+            $log->debug('[N-Genius] Resolved refund URL: ' . (is_wp_error($refundUrl) ? $refundUrl->get_error_message() : $refundUrl), $ctx);
+
+            if (is_wp_error($refundUrl)) {
+                return $refundUrl;
+            }
+
+            if (empty($refundUrl)) {
+                return new WP_Error(
+                    'ngenius_refund_error',
+                    __('Refund failed: could not determine refund URL for this order.', 'ngenius')
+                );
+            }
 
             $requestBuild = $requestClass->build($orderItem, $amount, $refundUrl);
+
+            $log->debug('[N-Genius] Refund request payload: refund_payload_built=yes ', $ctx);
 
             $transferClass = new NgeniusHttpTransfer(
                 $requestBuild['request']['uri'],
@@ -253,7 +298,12 @@ class NetworkInternationalNgeniusAbstract extends WC_Payment_Gateway
 
             $response = $requestHttp->place_request($transferClass);
 
-            $result         = $validator->validate($response);
+            try {
+                $result = $validator->validate($response);
+            } catch (InvalidArgumentException $e) {
+                return new WP_Error('ngenius_refund_error', $e->getMessage());
+            }
+
             $responseResult = $this->validateRefundResult($result, $order, $orderItem);
             if ($responseResult) {
                 return true;
@@ -288,20 +338,73 @@ class NetworkInternationalNgeniusAbstract extends WC_Payment_Gateway
     }
 
     /**
-     * @return refund_url
-     * Get response from api for order ref code end
+     * Fetches the refund URL for an order reference from the live N-Genius API.
+     *
+     * @param string $orderRef
+     * @return string|WP_Error Empty string or WP_Error on failure, absolute URL on success.
      */
     public function get_refund_url($orderRef)
     {
+        $log = wc_get_logger();
+        $ctx = ['source' => 'ngenius'];
+
         $payment  = new NetworkInternationalNgeniusGatewayPayment();
         $response = $payment->get_response_api($orderRef);
 
-        if (isset($response->errors)) {
-            return $response->errors[0]->message;
+        $log->debug('[N-Genius] get_refund_url: orderRef=' . $orderRef, $ctx);
+
+        if (empty($response)) {
+            $log->error('[N-Genius] get_refund_url: empty API response', $ctx);
+            return new WP_Error(
+                'ngenius_refund_error',
+                __('Refund failed: unable to retrieve order status from the payment gateway.', 'ngenius')
+            );
         }
 
-        $payment = $response->_embedded->payment[0];
+        if (isset($response->errors)) {
+            $message = $response->errors[0]->message ?? __('Unknown gateway error.', 'ngenius');
+            $log->error('[N-Genius] get_refund_url: gateway errors: ' . wp_json_encode($response->errors), $ctx);
+            return new WP_Error('ngenius_refund_error', $message);
+        }
 
-        return RefundProcessor::extractUrl($payment);
+        if (empty($response->_embedded->payment[0])) {
+            $log->error('[N-Genius] get_refund_url: no payment object in response.', $ctx);
+            return new WP_Error(
+                'ngenius_refund_error',
+                __('Refund failed: payment details not found in gateway response.', 'ngenius')
+            );
+        }
+
+        $paymentObj = $response->_embedded->payment[0];
+
+        $log->debug(
+            '[N-Genius] get_refund_url: payment state=' . ($paymentObj->state ?? 'unknown') , $ctx
+        );
+
+        // Pre-flight check for CAPTURED/PARTIALLY_CAPTURED: if the API has already settled
+        // the capture it exposes a cnp:refund link on the capture. If that link is absent
+        // the capture may not have settled yet — log a warning so this is easy to diagnose.
+        if (in_array($paymentObj->state ?? '', ['CAPTURED', 'PARTIALLY_CAPTURED'])) {
+            $cnpCapture  = 'cnp:capture';
+            $cnpRefund   = 'cnp:refund';
+            $hasRefundLink = isset($paymentObj->_embedded->{$cnpCapture}[0]->_links->{$cnpRefund}->href);
+            if (!$hasRefundLink) {
+                $log->warning(
+                    '[N-Genius] get_refund_url: capture has no cnp:refund link — ' .
+                    'the capture may not have settled yet. The refund will still be attempted ' .
+                    'using the captures/{id}/refund URL, but may return 409 notRefundable. ' .
+                    'If this happens, wait for settlement and retry.',
+                    $ctx
+                );
+            } else {
+                $log->debug('[N-Genius] get_refund_url: cnp:refund link found on capture — capture is settled.', $ctx);
+            }
+        }
+
+        $url = RefundProcessor::extractUrl($paymentObj);
+
+        $log->debug('[N-Genius] get_refund_url: extractUrl returned → ' . $url, $ctx);
+
+        return $url;
     }
 }

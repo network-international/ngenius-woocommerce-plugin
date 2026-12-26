@@ -1,6 +1,6 @@
 <?php
 
-add_action('plugins_loaded', function() {
+add_action('plugins_loaded', function () {
     if (!defined('ABSPATH')) {
         exit;
     }
@@ -67,7 +67,7 @@ class NetworkInternationalNgeniusSettings extends WC_Settings_API
             'onboarding_link' => array(
             'title'       => '',
             'type'        => 'title',
-            'description' => 'Don&rsquo;t have credentials yet? Click <a href="https://www.network.ae/en/merchant-solutions/ecommerce-payments/plugins?utm_source=WooCommerce&utm_medium=referral&utm_content=link&utm_term=partner-plugins&utm_campaign=woocommerce-partner" target="_blank" rel="noopener noreferrer" style="font-weight:600; text-decoration:underline;">here</a> to get started with Network International and gain access to N-Genius&trade; payments for WooCommerce.',
+            'description' => 'Don&rsquo;t have credentials yet?<br>For UAE, Click <a href="https://apply.network.ae/?channels=NI_WEBSITE&utm_source=woocommerce&utm_medium=referral&utm_content=link&utm_term=partner-plugins&utm_campaign=woocommerce-partner" target="_blank" rel="noopener noreferrer" style="font-weight:600; text-decoration:underline;">here</a> to get started with Network International and gain access to N-Genius&trade; payments for WooCommerce.<br>For KSA, Click <a href="https://self-onboarding.ksa.network.global/" target="_blank" rel="noopener noreferrer" style="font-weight:600; text-decoration:underline;">here</a> to get started with Network International and gain access to N-Genius&trade; payments for WooCommerce.',
         ),
             'enabled'                       => array(
                 'title'   => __('Enable/Disable', 'ngenius'),
@@ -153,9 +153,14 @@ class NetworkInternationalNgeniusSettings extends WC_Settings_API
                 'type'  => 'text',
             ),
             'apiKey'                        => array(
-                'title' => __('API Key', 'ngenius'),
-                'type'  => 'textarea',
-                'css'   => 'width: 400px;height:50px;',
+                'title'             => __('API Key', 'ngenius'),
+                'type'              => 'password',
+                'css'               => 'width: 400px;',
+                'description'       => __(
+                    'The saved key is not shown. Leave this field empty to keep it, or enter a new key to replace it.',
+                    'ngenius'
+                ),
+                'custom_attributes' => array('autocomplete' => 'new-password'),
             ),
             'curl_http_version'             => array(
                 'title'   => __('HTTP Version', 'ngenius'),
@@ -181,6 +186,36 @@ class NetworkInternationalNgeniusSettings extends WC_Settings_API
                     'ngenius'
                 ),
             ),
+            // ── AFT (Account Funding Transaction) Settings ────────────────────────
+            'aft_section_title'             => array(
+                'title'       => __( 'Account Funding Transaction (AFT)', 'ngenius' ),
+                'type'        => 'title',
+                'description' => __(
+                    'Configure AFT settings for cross-border transactions. When enabled, additional fields are shown at checkout and AFT token data is appended to each payment request.',
+                    'ngenius'
+                ),
+            ),
+            'aft_enabled'                   => array(
+                'title'   => __( 'Enable AFT', 'ngenius' ),
+                'label'   => __( 'Enable Account Funding Transaction logic', 'ngenius' ),
+                'type'    => 'checkbox',
+                'default' => 'no',
+            ),
+            'aft_purpose_fallback'          => array(
+                'title'       => __( 'Purpose of Payment (Fallback)', 'ngenius' ),
+                'type'        => 'text',
+                'description' => __( 'Default purpose injected into the SK token when the customer leaves the checkout field blank. Maximum 12 characters.', 'ngenius' ),
+                'default'     => '',
+                'custom_attributes' => array( 'maxlength' => 12 ),
+            ),
+            'aft_payfac_name'               => array(
+                'title'       => __( 'PayFac Name', 'ngenius' ),
+                'type'        => 'text',
+                'description' => __( 'Payment Facilitator name for SK token. Maximum 25 characters.', 'ngenius' ),
+                'default'     => '',
+                'custom_attributes' => array( 'maxlength' => 25 ),
+            ),
+            // ── End AFT Settings ──────────────────────────────────────────────────
             'debug'                         => array(
                 'title'       => __('Debug Log', 'ngenius'),
                 'type'        => 'checkbox',

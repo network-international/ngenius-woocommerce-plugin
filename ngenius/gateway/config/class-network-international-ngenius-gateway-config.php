@@ -1,6 +1,6 @@
 <?php
 
-add_action('plugins_loaded', function() {
+add_action('plugins_loaded', function () {
     if (!class_exists('WooCommerce')) {
         return;
     }
@@ -120,7 +120,7 @@ class NetworkInternationalNgeniusGatewayConfig
     public function get_api_url(): string
     {
         $value = $this->gateway->get_option('live_api_url');
-        if ($this->get_environment() == "uat") {
+        if ($this->get_environment() === "uat") {
             $value = $this->gateway->get_option('uat_api_url');
         }
 
@@ -150,6 +150,8 @@ class NetworkInternationalNgeniusGatewayConfig
         if (is_array($overriddenCurrencies)) {
             if (is_array($this->order) && !empty($this->order)) {
                 $orderCurrency = $this->order[0]->currency ?? '';
+            } elseif (is_object($this->order) && isset($this->order->currency)) {
+                $orderCurrency = $this->order->currency;
             } else {
                 $orderCurrency = method_exists($this->order, 'get_currency') ?
                     $this->order->get_currency() : '';
@@ -275,5 +277,37 @@ class NetworkInternationalNgeniusGatewayConfig
     public function get_custom_order_fields(): string
     {
         return $this->gateway->get_option('customOrderFields') ?? "";
+    }
+
+    // ── AFT Configuration Getters ─────────────────────────────────────────────
+
+    /**
+     * Returns whether AFT is globally enabled.
+     *
+     * @return bool
+     */
+    public function is_aft_enabled(): bool
+    {
+        return 'yes' === $this->gateway->get_option( 'aft_enabled', 'no' );
+    }
+
+    /**
+     * Returns the admin-configured Purpose of Payment fallback string.
+     *
+     * @return string  Max 12 characters.
+     */
+    public function get_aft_purpose_fallback(): string
+    {
+        return mb_substr( $this->gateway->get_option( 'aft_purpose_fallback', '' ), 0, 12 );
+    }
+
+    /**
+     * Returns the PayFac Name.
+     *
+     * @return string  Max 25 characters.
+     */
+    public function get_aft_payfac_name(): string
+    {
+        return mb_substr( $this->gateway->get_option( 'aft_payfac_name', '' ), 0, 25 );
     }
 }

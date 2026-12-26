@@ -2,7 +2,7 @@
 
 use Ngenius\NgeniusCommon\Formatter\ValueFormatter;
 
-add_action('plugins_loaded', function() {
+add_action('plugins_loaded', function () {
     if (!defined('ABSPATH')) {
         exit;
     }
