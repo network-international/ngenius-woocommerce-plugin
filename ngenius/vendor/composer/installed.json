@@ -387,17 +387,17 @@
         },
         {
             "name": "ngenius/ngenius-common",
-            "version": "v1.3.0",
-            "version_normalized": "1.3.0.0",
+            "version": "v1.4.2",
+            "version_normalized": "1.4.2.0",
             "source": {
                 "type": "git",
                 "url": "https://github.com/network-international/ngenius-common.git",
-                "reference": "57e3e7f4eb314d56ea8a6d5acc693ea3790dcfa8"
+                "reference": "ba2a9dbc4dd1f4b4215936daaee71046aaa752eb"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/network-international/ngenius-common/zipball/57e3e7f4eb314d56ea8a6d5acc693ea3790dcfa8",
-                "reference": "57e3e7f4eb314d56ea8a6d5acc693ea3790dcfa8",
+                "url": "https://api.github.com/repos/network-international/ngenius-common/zipball/ba2a9dbc4dd1f4b4215936daaee71046aaa752eb",
+                "reference": "ba2a9dbc4dd1f4b4215936daaee71046aaa752eb",
                 "shasum": ""
             },
             "require": {
@@ -405,7 +405,12 @@
                 "megastruktur/phone-country-codes": "0.4",
                 "php": "^8.0"
             },
-            "time": "2025-06-11T09:25:51+00:00",
+            "require-dev": {
+                "phpunit/phpunit": "^9.6",
+                "squizlabs/php_codesniffer": "^3.10"
+            },
+            "time": "2026-12-23T21:50:17+00:00",
+            "published-time": "2026-12-23T21:53:26+00:00",
             "type": "library",
             "installation-source": "dist",
             "autoload": {
@@ -427,7 +432,7 @@
             "homepage": "https://github.com/Ngenius/ngenius-common",
             "support": {
                 "issues": "https://github.com/network-international/ngenius-common/issues",
-                "source": "https://github.com/network-international/ngenius-common/tree/v1.3.0"
+                "source": "https://github.com/network-international/ngenius-common/tree/v1.4.2"
             },
             "install-path": "../ngenius/ngenius-common"
         },

@@ -4,7 +4,7 @@ use Ngenius\NgeniusCommon\Formatter\ValueFormatter;
 
 require_once 'class-network-international-ngenius-gateway-request-abstract.php';
 
-add_action('plugins_loaded', function() {
+add_action('plugins_loaded', function () {
     if (!defined('ABSPATH')) {
         exit;
     }
@@ -39,7 +39,7 @@ class NetworkInternationalNgeniusGatewayRequestSale extends NetworkInternational
             $cancelUrl = str_replace('&amp;', '&', $order->get_cancel_order_url());
         }
 
-        return [
+        $request = [
             'data'   => [
                 'action'                 => 'SALE',
                 'amount'                 => [
@@ -72,10 +72,17 @@ class NetworkInternationalNgeniusGatewayRequestSale extends NetworkInternational
                     'pluginName'                => 'woocommerce',
                     'pluginVersion'             => NETWORK_INTERNATIONAL_NGENIUS_VERSION,
                     'merchantCustomOrderFields' => $this->getCustomOrderFields($order)
-                ]
+                ],
             ],
             'method' => 'POST',
             'uri'    => $this->config->get_order_request_url(),
         ];
+
+        $aftData = $this->get_aft_data($order);
+        if (! empty($aftData)) {
+            $request['data']['aftInternationalData'] = $aftData;
+        }
+
+        return $request;
     }
 }

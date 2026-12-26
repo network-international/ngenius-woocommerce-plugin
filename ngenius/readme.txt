@@ -2,9 +2,9 @@
 Contributors: appinlet, bruceanetwork
 Tags: ecommerce, e-commerce, woocommerce, N-Genius, N-Genius by Network
 Requires at least: 6.0
-Tested up to: 6.8
-Requires PHP: 8.0
-Stable tag: 1.3.7
+Tested up to: 7.2
+Requires PHP: 8.3
+Stable tag: 1.4.0
 License: GPLv3
 License URI: https://www.gnu.org/licenses/gpl-3.0.html
 
@@ -22,86 +22,40 @@ We provide a secure checkout experience for your shoppers, knowing that intellig
 Should you wish to, you may compile the WooCommerce Blocks Support <a href="https://github.com/network-international/ngenius-woocommerce-plugin?tab=readme-ov-file#compile-woocommerce-blocks-support-from-source">directly from source</a>.
 
 == Changelog ==
+= 1.4.0 - 2026-12-26 =
+ * Added a KSA onboarding link alongside the updated UAE onboarding URL.
+ * Stored KSA wallet payment details (Saudi payment, Samsung Pay v2 and masked virtual PAN) on order records for initial payment, callback and capture flows, without errors when those fields are absent.
+ * Enabled void of authorised SAR orders, sending the full authorised amount; UAE voids are unchanged.
+ * Added Account Funding Transaction (AFT) support for cross-border payments:
+   * New settings: Enable AFT, Purpose of Payment fallback (max 12 characters) and PayFac Name (max 25 characters).
+   * Recipient Name (required) and Purpose of Payment (optional) fields on classic and WooCommerce Blocks checkout, with client-side and server-side validation.
+   * AFT fields are saved as order meta and the AFT payload is sent automatically with Authorize, Purchase and Sale requests when AFT is enabled.
+   * Requires the mbstring PHP extension.
+   * Shows a clear message to the shopper, and records it on the order, when a cross-border payment is declined for missing information.
+ * Raised the minimum PHP version to 8.3 and confirmed compatibility with PHP 8.4. On older PHP versions the plugin now shows an admin notice and does not load, instead of stopping the whole site.
+ * Updated the bundled N-Genius common library to v1.4.2. Requests to the payment gateway now stop after 10 seconds if no connection can be made and after 30 seconds in total, and a failed capture shows its reason in the admin notice.
+ * When a refund, capture or void request gets no readable reply from the payment gateway, the merchant is now told that it may still have been applied and to check the transaction in the N-Genius portal before retrying.
+ * The AFT checkout fields are only loaded when AFT is enabled.
+ * The database migration is only recorded as complete once all columns exist, so it is retried if it fails. The original order URL is now stored so refunds use the endpoint the order was created on.
+ * Fixed KSA refund URL resolution for captured and purchase orders, including nested refund payloads, without affecting UAE refunds.
+ * Fixed duplicate void API calls and showed an admin notice when an authorisation has already been voided.
+ * Mapped successful voids to the reversed authorisation order state.
+ * Fixed an issue where an order could be completed twice when the return callback and a scheduled check ran at the same time.
+ * Fixed refunds for purchase transactions.
+ * Fixed an error shown after payment on stores that use a separate outlet for selected currencies.
+ * Fixed scheduled pending-order checks being held up by orders that could not be verified.
+ * Orders that fail part-way through an update are no longer processed again; they get an order note for manual review.
+ * Fixed paid orders staying cancelled when the customer returned after the abandoned-order check had run.
+ * Fixed the cart not being restored for shoppers, including guests, who cancel on the N-Genius payment page.
+ * Capture, void and refund now show a clear message when the gateway cannot issue an access token.
+ * The API Key on the settings page is now a password field and the saved key is no longer sent back to the page. Leave the field empty to keep the saved key, or enter a new key to replace it.
+ * Saving the settings with an empty Outlet Reference ID now keeps the saved outlet and shows "Invalid Reference ID".
+ * Fixed the N-Genius Online box missing from the order screen on stores that use High-Performance Order Storage.
+ * Fixed authorised orders being given a paid date before capture; the paid date is now set when the authorisation is captured.
+ * Important security updates. We recommend that all merchants update.
+
 = 1.3.7 - 2026-09-09 =
  * Important security updates.
 
 = 1.3.6 - 2026-02-04 =
  * Cache Key Fix: Fixed cache key collision issue in order recovery flow that was causing declined payment re-attempts to fail on some servers with longer cache timeouts. Orders now properly update from failed to successful status after recovery transactions.
-
-= 1.3.5 - 2025-12-18 =
- * Fatal Memory Error: Fixed an infinite loop in the WC logger affecting some sites.
-
-= 1.3.4 - 2025-10-22 =
- * Added PHP 7.4 support.
- * Refactored add_settings_error to use WordPress Settings API; removed direct $wp_settings_errors manipulation.
- * JS block registration now handles missing/undefined server data in index.js.
- * Synced package.json version with PHP plugin version.
- * Improved logging handling (?WC_Logger).
- * Improved save_data() to handle missing/incomplete session data gracefully.
- * Code quality improvements.
-
-= 1.3.3 - 2025-09-26 =
- * Composer Version Issue: This is a fix for an issue identified in automated testing, as it corrects a problem with the Composer version to ensure compatibility.
- * WooCommerce Active Check: The addition of programmatic checks to verify WooCommerce is active and admin-side notifications are new features or functionalities introduced to the plugin.
- * Logging Configuration: Disabling logging by default modifies an existing behaviour to align with data privacy best practices.
-
-= 1.3.2 - 2025-09-18 =
- * Onboarding Link in Plugin Interface: Added an accessible link within the WooCommerce plugin interface that redirects merchants to the onboarding site for e-commerce payment solutions. The link is prominently placed in the plugin's settings panel, ensuring easy access for merchants to initiate the onboarding process.
-
- = 1.3.1 - 2025-08-18 =
- * CSS Improvements: Adjusted payment icon styling for better compatibility with classic checkout themes.
-
-= 1.3.0 - 2025-08-13 =
- * Manual Payment Links: Added functionality to generate and manage manual payment links for enhanced flexibility in transaction processing.
- * Updated Branding: Replaced outdated Network logo with the latest version for consistent branding across the plugin.
- * Dependency Validation: Implemented automatic checks for international dependencies to ensure seamless compatibility and installation.
- * Transaction Handling: Resolved an issue where N-Genius transactions were occasionally missing from orders, improving reliability.
- * Minor Bug Fixes: Addressed various small bugs to enhance overall stability and user experience.
-
-= 1.2.0 - 2025-02-17 =
- * Tested on WooCommerce 9.6.0, and WordPress 6.7.1.
- * Introduced a Continue Shopping button for improved user navigation.
- * Added info display when the cron debugging tool is enabled.
- * Updated the payment method name to “N-Genius Online by Network” for better brand consistency.
-
-= 1.1.0 - 2024-09-30 =
- * Tested on WooCommerce 9.3.3, and WordPress 6.6.2.
- * Added cron debugging/testing tool.
- * Improved process flow for abandoned orders.
- * Bugs fixes and improvements.
-
-= 1.0.5 - 2024-05-07 =
- * Tested on WooCommerce 8.8.3, and WordPress 6.5.2.
- * Add VISA additional mandatory fields to the Order API Request Body.
- * Improve support for China Union Pay and Samsung Pay.
- * Improve support for OMR, BHD and KWD currency decimals.
- * Update to N-Genius Common Class 1.0.8.
- * Add support for HPOS.
- * Send custom order meta to N-Genius merchant defined data.
- * Bugs fixes and improvements.
-
-= 1.0.4 - 2023-08-07 =
- * Tested on WooCommerce 7.9.0, and WordPress 6.2.2.
- * Add WooCommerce Blocks Support.
- * Improve api handling and add "HTTP Version" setting.
- * Add "Set successful orders to 'Processing'" setting.
- * Improve support for China Union Pay.
- * Switch to the N-Genius common class.
- * Add support for the XOF currency.
- * Bugs fixes and improvements.
-
-= 1.0.3 - 2023-01-27 =
- * Force cURL HTTP Version 1.1.
- * Bugs fixes and code quality improvements.
-
-= 1.0.2 - 2023-01-10 =
- * Tested on WooCommerce 7.2.2, and WordPress 6.1.1.
- * Bugs fixes and code quality improvements.
-
-= 1.0.1 - 2022-08-10 =
- * Tested on WooCommerce 6.8.0, PHP 8.0 and WordPress 6.0.1.
- * Bugs fixes and code quality improvements.
- * Add Outlet 2 Reference ID and Currencies override feature.
-
-= 1.0.0 - 2021-12-20 =
- * Initial release.

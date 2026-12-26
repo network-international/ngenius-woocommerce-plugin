@@ -1,6 +1,6 @@
 <?php
 
-add_action('plugins_loaded', function() {
+add_action('plugins_loaded', function () {
     if (!class_exists('WooCommerce')) {
         return;
     }
@@ -15,6 +15,19 @@ add_action('plugins_loaded', function() {
  */
 class NetworkInternationalNgeniusGatewayHttpVoid extends NetworkInternationalNgeniusGatewayHttpAbstract
 {
+    /**
+     * Message shown when the void request was sent and no readable reply came back.
+     *
+     * @return string
+     */
+    protected function outcome_unknown_message(): string
+    {
+        return __(
+            'N-Genius did not confirm the void. It may still have been applied: check the transaction in the N-Genius portal before retrying.',
+            'ngenius'
+        );
+    }
+
     /**
      * Processing of API request body
      *
@@ -40,7 +53,19 @@ class NetworkInternationalNgeniusGatewayHttpVoid extends NetworkInternationalNge
             return null;
         } else {
             $state        = $response->state ?? '';
-            $order_status = ('REVERSED' === $state) ? substr($this->orderStatus[7]['status'], 3) : '';
+            $order_status = '';
+
+            if ('REVERSED' === $state) {
+                foreach ($this->orderStatus as $status) {
+                    if (
+                        isset($status['status'])
+                        && 'auth-reversed' === substr((string) $status['status'], -13)
+                    ) {
+                        $order_status = substr($status['status'], 3);
+                        break;
+                    }
+                }
+            }
 
             return [
                 'result' => [

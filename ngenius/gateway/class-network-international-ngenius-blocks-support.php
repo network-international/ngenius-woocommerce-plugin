@@ -2,7 +2,7 @@
 
 use Automattic\WooCommerce\Blocks\Payments\Integrations\AbstractPaymentMethodType;
 
-add_action('plugins_loaded', function() {
+add_action('plugins_loaded', function () {
     if (!class_exists('WooCommerce')) {
         return;
     }
@@ -35,6 +35,7 @@ final class NetworkInternationalNgeniusBlocksSupport extends AbstractPaymentMeth
         $this->settings = get_option('woocommerce_ngenius_settings', []);
         add_action('enqueue_block_assets', [$this, 'enqueue_ngenius_blocks_styles']);
     }
+
     /**
      * Enqueue CSS for WooCommerce Blocks checkout.
      */
@@ -113,6 +114,7 @@ final class NetworkInternationalNgeniusBlocksSupport extends AbstractPaymentMeth
             'description' => $this->get_setting('description'),
             'supports'    => $this->get_supported_features(),
             'logo_url'    => NETWORK_INTERNATIONAL_NGENIUS_URL . '/resources/network_logo.png',
+            'aft_enabled' => $this->get_setting('aft_enabled', 'no'),
         ];
     }
 

@@ -1,7 +1,7 @@
 <?php
 
 // Check WooCommerce availability in plugins_loaded hook as recommended
-add_action('plugins_loaded', function() {
+add_action('plugins_loaded', function () {
     if (!class_exists('WooCommerce')) {
         return;
     }

@@ -2,7 +2,7 @@
 
 use Ngenius\NgeniusCommon\Formatter\ValueFormatter;
 
-add_action('plugins_loaded', function() {
+add_action('plugins_loaded', function () {
     if (!class_exists('WooCommerce')) {
         return;
     }
@@ -40,9 +40,11 @@ class NetworkInternationalNgeniusGatewayHttpCapture extends NetworkInternational
      */
     public function get_captured_amount($lastTransaction)
     {
-        if (isset($lastTransaction->state)
+        if (
+            isset($lastTransaction->state)
             && ('SUCCESS' === $lastTransaction->state)
-            && isset($lastTransaction->amount->value)) {
+            && isset($lastTransaction->amount->value)
+        ) {
             return $lastTransaction->amount->value;
         }
 
@@ -75,6 +77,19 @@ class NetworkInternationalNgeniusGatewayHttpCapture extends NetworkInternational
         }
 
         return $orderStatus;
+    }
+
+    /**
+     * Message shown when the capture request was sent and no readable reply came back.
+     *
+     * @return string
+     */
+    protected function outcome_unknown_message(): string
+    {
+        return __(
+            'N-Genius did not confirm the capture. It may still have been applied: check the transaction in the N-Genius portal before retrying.',
+            'ngenius'
+        );
     }
 
     /**
@@ -121,15 +136,20 @@ class NetworkInternationalNgeniusGatewayHttpCapture extends NetworkInternational
 
             $orderStatus = $this->get_order_status($state);
 
-            return [
+            $result = [
                 'result' => [
-                    'total_captured' => $amount,
-                    'captured_amt'   => $capturedAmt,
-                    'state'          => $state,
-                    'orderStatus'    => $orderStatus,
-                    'transaction_id' => $transactionId,
+                    'total_captured'    => $amount,
+                    'captured_amt'      => $capturedAmt,
+                    'state'             => $state,
+                    'orderStatus'       => $orderStatus,
+                    'transaction_id'    => $transactionId,
+                    'masked_virtual_pan' => isset($response->paymentMethod->maskedVirtualPan)
+                        ? (string) $response->paymentMethod->maskedVirtualPan
+                        : null,
                 ],
             ];
+
+            return $result;
         }
     }
 }

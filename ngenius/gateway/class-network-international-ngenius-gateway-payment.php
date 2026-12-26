@@ -1,6 +1,6 @@
 <?php
 
-add_action('plugins_loaded', function() {
+add_action('plugins_loaded', function () {
     if (!class_exists('WooCommerce')) {
         return;
     }
@@ -11,7 +11,7 @@ add_action('plugins_loaded', function() {
 });
 
 use Automattic\WooCommerce\Admin\Overrides\Order;
-use \Ngenius\NgeniusCommon\NgeniusHTTPTransfer;
+use Ngenius\NgeniusCommon\NgeniusHTTPTransfer;
 use Ngenius\NgeniusCommon\NgeniusOrderStatuses;
 use Ngenius\NgeniusCommon\Processor\ApiProcessor;
 
@@ -35,6 +35,11 @@ class NetworkInternationalNgeniusGatewayPayment
     public const NGENIUS_EMBEDED    = '_embedded';
     public const NGENIUS_LINKS      = '_links';
     public const NGENIUS_AWAIT_3DS  = 'AWAIT_3DS';
+    public const NGENIUS_CRON       = 'CRON';
+    public const NGENIUS_CRON_FAILED = 'CRON_FAILED';
+    public const NGENIUS_PROCESS_FAILED = 'PROCESS_FAILED';
+    private const MAX_CRON_RETRIES   = 5;
+    private const RETRY_TTL_SECONDS  = 604800; // 7 days in seconds
 
     /**
      *
@@ -46,7 +51,7 @@ class NetworkInternationalNgeniusGatewayPayment
      *
      * @var string N-Genius state
      */
-    protected string $ngeniusState;
+    protected string $ngeniusState = '';
 
     /**
      * Constructor
@@ -64,22 +69,27 @@ class NetworkInternationalNgeniusGatewayPayment
     public function execute($order_ref): void
     {
         global $woocommerce;
+        $log = wc_get_logger();
+        $ctx = ['source' => 'ngenius'];
+
         $redirect_url = wc_get_checkout_url();
         if (empty($order_ref)) {
+            $log->warning('[N-Genius] execute: order_ref is empty — cannot process callback', $ctx);
             wp_safe_redirect($redirect_url);
             exit;
         }
 
         $order_item = $this->fetch_order_by_reference($order_ref);
         if (!$order_item || !isset($order_item->order_id)) {
+            $log->warning('[N-Genius] execute: no DB row found for order_ref=' . $order_ref, $ctx);
             wp_safe_redirect($redirect_url);
             exit;
         }
 
         if (!$this->is_valid_signed_callback_request((int) $order_item->order_id)) {
-            wc_get_logger()->warning(
+            $log->warning(
                 'N-GENIUS: Blocked unsigned or invalid callback request for ref ' . sanitize_text_field($order_ref),
-                array('source' => 'ngenius')
+                $ctx
             );
             wp_safe_redirect($redirect_url);
             exit;
@@ -88,24 +98,59 @@ class NetworkInternationalNgeniusGatewayPayment
         $config = new NetworkInternationalNgeniusGatewayConfig(new NetworkInternationalNgeniusGateway());
 
         if ($config->get_debug_mode() === 'yes') {
+            $log->debug('[N-Genius] execute: debug mode is on — skipping callback processing', $ctx);
             wc_add_notice(__('This is a cron debugging test, the order is still pending.', 'ngenius'), 'notice');
             wp_safe_redirect($redirect_url);
             exit;
         }
-        $result = $this->get_response_api($order_ref);
+
+        $log->debug(
+            '[N-Genius] execute: redirect callback received — order_ref=' . $order_ref
+            . ' order_id=' . $order_item->order_id,
+            $ctx
+        );
+
+        try {
+            $result = $this->get_response_api($order_ref);
+        } catch (InvalidArgumentException $e) {
+            wc_get_logger()->error(
+                'N-GENIUS: Failed to fetch order for ref ' . sanitize_text_field($order_ref) . ': ' . $e->getMessage(),
+                array('source' => 'ngenius')
+            );
+            wc_add_notice(__('We could not confirm your payment status. Please contact the store.', 'ngenius'), 'error');
+            $result = false;
+        }
+
         if (!$result) {
+            $log->warning('[N-Genius] execute: get_response_api returned empty/false for order_ref=' . $order_ref, $ctx);
             wp_safe_redirect($redirect_url);
             exit;
         }
 
+        $paymentState = $result->{self::NGENIUS_EMBEDED}->payment[0]->state ?? 'UNKNOWN';
+        $action       = $result->action ?? '';
+        $log->debug(
+            '[N-Genius] execute: payment state=' . $paymentState . ' action=' . $action,
+            $ctx
+        );
+
         $responseArray = $this->objectToArray($result);
         if (isset($result->{self::NGENIUS_EMBEDED}->payment) && is_array($result->{self::NGENIUS_EMBEDED}->payment)) {
             $apiProcessor = new ApiProcessor($responseArray);
-            $order = $this->process_order($apiProcessor, $order_item, $result->action ?? '');
+            $ksa_data     = $this->extract_ksa_metadata($result);
+            $order        = $this->process_order($apiProcessor, $order_item, $result->action ?? '', false, $ksa_data);
 
             if ($order instanceof WC_Order) {
+                $log->debug('[N-Genius] execute: order processed, redirecting to thank-you page (order_id=' . $order->get_id() . ')', $ctx);
                 $redirect_url = $order->get_checkout_order_received_url();
+            } else {
+                $log->warning('[N-Genius] execute: process_order did not return a WC_Order for order_ref=' . $order_ref, $ctx);
+                if (is_wp_error($order)) {
+                    wc_add_notice(__('We could not confirm your payment status. Please contact the store.', 'ngenius'), 'error');
+                }
             }
+        } else {
+            $log->warning('[N-Genius] execute: no payment object in response for order_ref=' . $order_ref, $ctx);
         }
         wp_safe_redirect($redirect_url);
         exit;
@@ -149,9 +194,9 @@ class NetworkInternationalNgeniusGatewayPayment
         $apiProcessor->processPaymentAction($action, $this->ngeniusState);
 
         if ($apiProcessor->isPaymentConfirmed()) {
-            if ($action == "AUTH") {
+            if ($action === "AUTH") {
                 $this->order_authorize($order);
-            } elseif ($action == "SALE" || $action == "PURCHASE") {
+            } elseif ($action === "SALE" || $action === "PURCHASE") {
                 list($captured_amt, $capture_id, $order, $sendInvoice) = $this->order_sale($order, $apiProcessor);
             }
             $data_table['status'] = $order->get_status();
@@ -161,12 +206,17 @@ class NetworkInternationalNgeniusGatewayPayment
             if ($config->get_default_complete_order_status() === "yes") {
                 $order->update_status('processing');
             }
-        } elseif (self::NGENIUS_STARTED == $this->ngeniusState) {
+        } elseif (self::NGENIUS_STARTED === $this->ngeniusState) {
             $data_table['status'] = substr($this->orderStatus[0]['status'], 3);
             $order->update_status($this->orderStatus[2]['status'], 'The transaction has been canceled.');
             $order->update_status('failed');
         } else {
-            $order->update_status($this->orderStatus[2]['status'], 'The transaction has been failed.');
+            $failure_note = 'The transaction has been failed.';
+            if (AFT_Helper::is_missing_data_decline($apiProcessor->getPaymentResult())) {
+                $failure_note = AFT_Helper::MISSING_DATA_DECLINE_MESSAGE;
+                $order->update_meta_data('_ngenius_aft_decline_reason', $failure_note);
+            }
+            $order->update_status($this->orderStatus[2]['status'], $failure_note);
             $order->update_status('failed');
             $data_table['status'] = substr($this->orderStatus[2]['status'], 3);
         }
@@ -181,34 +231,267 @@ class NetworkInternationalNgeniusGatewayPayment
     /**
      * Process Order.
      *
-     * @param array $paymentResult
+     * @param ApiProcessor $apiProcessor
      * @param object $order_item
      * @param string $action
+     * @param bool $abandoned_order
+     * @param array $ksa_data Optional KSA wallet metadata to persist.
      *
-     * @return $this|null
+     * @return WC_Order|WP_Error|null
      */
-    public function process_order(ApiProcessor $apiProcessor, $order_item, $action, $abandoned_order = false)
+    public function process_order(ApiProcessor $apiProcessor, $order_item, $action, $abandoned_order = false, array $ksa_data = [])
     {
         $data_table = [];
+        $order      = null;
         if ($order_item && isset($order_item->order_id)) {
             $payment_id = $apiProcessor->getPaymentId();
-            $order      = wc_get_order($order_item->order_id);
-            if ($order instanceof WC_Order) {
-                list($data_table_data) = $this->update_order_status($action, $order, $apiProcessor);
-                $data_table                 = $data_table_data['data_table'];
-                $data_table['payment_id']   = $payment_id;
-                $data_table['captured_amt'] = $data_table_data['captured_amt'];
-                $data_table['capture_id']   = $data_table_data['capture_id'];
-                $this->update_table($data_table, $order_item->nid, $abandoned_order);
+            $lock_name = $this->acquire_order_lock((int) $order_item->order_id);
+            try {
+                if ($lock_name === null) {
+                    wc_get_logger()->debug(
+                        "N-GENIUS: Order #" . $order_item->order_id . " lock timeout, skipping"
+                    );
 
-                return $order;
-            } else {
-                $order = new WP_Error('ngenius_error', 'Order Not Found');
-                wc_get_logger()->debug("N-GENIUS: Platform order not found");
+                    return wc_get_order($order_item->order_id) ?: null;
+                }
+
+                $order = wc_get_order($order_item->order_id);
+                if ($order instanceof WC_Order) {
+                    $allow_late_recovery = !$abandoned_order && $apiProcessor->isPaymentConfirmed();
+
+                    if ($this->is_already_processed((int) $order_item->nid, $allow_late_recovery)) {
+                        wc_get_logger()->debug(
+                            "N-GENIUS: Order #" . $order_item->order_id . " already processed, skipping"
+                        );
+
+                        return $order;
+                    }
+
+                    try {
+                        list($data_table_data) = $this->update_order_status($action, $order, $apiProcessor);
+                    } catch (\Throwable $e) {
+                        // The order may already be marked paid, with notes and emails sent. Retire the row so
+                        // neither the cron nor a reloaded return URL runs those side effects again.
+                        $this->mark_process_failed((int) $order_item->nid, $payment_id, $order, $e);
+
+                        return new WP_Error('ngenius_process_failed', 'Order update failed after payment check');
+                    }
+                    $data_table                 = $data_table_data['data_table'];
+                    $data_table['payment_id']   = $payment_id;
+                    $data_table['captured_amt'] = $data_table_data['captured_amt'];
+                    $data_table['capture_id']   = $data_table_data['capture_id'];
+
+                    // Merge KSA wallet metadata when present (nullable – safe for UAE / non-wallet orders).
+                    if (!empty($ksa_data)) {
+                        wc_get_logger()->debug(
+                            'N-GENIUS KSA: Merging metadata into DB update for order #' . $order_item->order_id
+                            . ' – fields: ' . implode(', ', array_keys($ksa_data)),
+                            ['source' => 'ngenius']
+                        );
+                        $data_table = array_merge($data_table, $ksa_data);
+                    } else {
+                        wc_get_logger()->debug(
+                            'N-GENIUS KSA: No KSA metadata to merge for order #' . $order_item->order_id . ' (UAE or non-wallet payment).',
+                            ['source' => 'ngenius']
+                        );
+                    }
+
+                    $updated = $this->update_table($data_table, (int) $order_item->nid, $abandoned_order);
+
+                    if ($updated) {
+                        wc_get_logger()->debug(
+                            'N-GENIUS KSA: DB update successful for order #' . $order_item->order_id . ' (nid: ' . $order_item->nid . ').',
+                            ['source' => 'ngenius']
+                        );
+                    } else {
+                        wc_get_logger()->error(
+                            'N-GENIUS KSA: DB update FAILED for order #' . $order_item->order_id . ' (nid: ' . $order_item->nid . '). Check wpdb last_error.',
+                            ['source' => 'ngenius']
+                        );
+                    }
+
+                    delete_transient('ngenius_cron_retries_' . (int) $order_item->nid);
+
+                    return $order;
+                } else {
+                    $this->mark_cron_failed((int) $order_item->nid);
+                    $order = new WP_Error('ngenius_error', 'Order Not Found');
+                    wc_get_logger()->debug("N-GENIUS: Platform order not found");
+                }
+            } finally {
+                $this->release_order_lock($lock_name);
             }
         }
 
         return $order;
+    }
+
+    /**
+     * Reads the N-Genius row straight from the DB (bypassing caches) to see whether another request
+     * already recorded this payment's outcome. Allows recovery if the cron previously marked the row
+     * CANCELED and a late return arrives with a confirmed payment.
+     */
+    private function is_already_processed(int $nid, bool $allow_late_recovery = false): bool
+    {
+        global $wpdb;
+
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+        $row = $wpdb->get_row(
+            $wpdb->prepare('SELECT state, payment_id FROM ' . NETWORK_INTERNATIONAL_NGENIUS_TABLE . ' WHERE nid = %d', $nid)
+        );
+
+        if ($row && $row->state === self::NGENIUS_PROCESS_FAILED) {
+            return true;
+        }
+
+        if (!$row || empty($row->payment_id)) {
+            return false;
+        }
+
+        if (in_array($row->state, [self::NGENIUS_STARTED, self::NGENIUS_CRON], true)) {
+            return false;
+        }
+
+        if ($allow_late_recovery && $row->state === self::NGENIUS_CANCELED) {
+            return false;
+        }
+
+        return true;
+    }
+
+    /**
+     * Permanently removes an unrecoverable row from the pending-order cron queue.
+     */
+    private function mark_cron_failed(int $nid, ?WC_Order $order = null): void
+    {
+        $this->retire_row($nid, ['state' => self::NGENIUS_CRON_FAILED]);
+
+        if ($order instanceof WC_Order) {
+            $order->add_order_note(
+                'N-Genius pending-order cron could not verify payment after maximum retries. Order left Pending for manual review.'
+            );
+        }
+    }
+
+    /**
+     * Retires a row whose order update threw part-way through. Recording the payment ID and a terminal
+     * state keeps the cron from picking it up again and makes is_already_processed() skip it.
+     */
+    private function mark_process_failed(int $nid, string $payment_id, WC_Order $order, \Throwable $e): void
+    {
+        wc_get_logger()->error(
+            'N-GENIUS: Order update failed part-way for nid ' . $nid . ', marking ' . self::NGENIUS_PROCESS_FAILED
+            . ': ' . get_class($e) . ': ' . $e->getMessage(),
+            array('source' => 'ngenius')
+        );
+
+        $this->retire_row($nid, ['state' => self::NGENIUS_PROCESS_FAILED, 'payment_id' => $payment_id]);
+
+        try {
+            $order->add_order_note(
+                'N-Genius could not finish updating this order after checking the payment. '
+                . 'Check the payment in the N-Genius portal and set the order status manually.'
+            );
+        } catch (\Throwable $noteError) {
+            wc_get_logger()->error(
+                'N-GENIUS: Could not add order note for nid ' . $nid . ': ' . $noteError->getMessage(),
+                array('source' => 'ngenius')
+            );
+        }
+    }
+
+    /**
+     * Writes a terminal state to a row and clears its retry counter and cached copies.
+     */
+    private function retire_row(int $nid, array $data): void
+    {
+        global $wpdb;
+
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+        $reference = $wpdb->get_var(
+            $wpdb->prepare('SELECT reference FROM ' . NETWORK_INTERNATIONAL_NGENIUS_TABLE . ' WHERE nid = %d', $nid)
+        );
+
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+        $wpdb->update(
+            NETWORK_INTERNATIONAL_NGENIUS_TABLE,
+            $data,
+            ['nid' => $nid],
+            array_fill(0, count($data), '%s'),
+            ['%d']
+        );
+        delete_transient('ngenius_cron_retries_' . $nid);
+        wp_cache_delete('ngenius_order_' . $nid, 'ngenius_orders');
+        if (!empty($reference)) {
+            wp_cache_delete('ngenius_order_ref_' . md5($reference), 'ngenius_orders');
+        }
+    }
+
+    /**
+     * Acquires a per-order MySQL named lock.
+     *
+     * @return string|null Lock name, or null if the lock could not be obtained.
+     */
+    private function acquire_order_lock(int $order_id): ?string
+    {
+        global $wpdb;
+
+        $lock_name = 'ngenius_' . md5($wpdb->prefix . $order_id);
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+        $acquired = $wpdb->get_var($wpdb->prepare('SELECT GET_LOCK(%s, %d)', $lock_name, 15));
+
+        return (string) $acquired === '1' ? $lock_name : null;
+    }
+
+    private function release_order_lock(?string $lock_name): void
+    {
+        global $wpdb;
+
+        if ($lock_name !== null) {
+            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+            $wpdb->get_var($wpdb->prepare('SELECT RELEASE_LOCK(%s)', $lock_name));
+        }
+    }
+
+    /**
+     * Atomically moves a row from STARTED to CRON so only one process can claim it.
+     */
+    private function claim_cron_row(int $nid): bool
+    {
+        global $wpdb;
+
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+        $affected = $wpdb->query(
+            $wpdb->prepare(
+                'UPDATE ' . NETWORK_INTERNATIONAL_NGENIUS_TABLE
+                . " SET state = %s WHERE nid = %d AND state = %s AND payment_id = ''",
+                self::NGENIUS_CRON,
+                $nid,
+                self::NGENIUS_STARTED
+            )
+        );
+
+        return $affected === 1;
+    }
+
+    /**
+     * Returns a row still claimed by the cron (no outcome recorded) to STARTED so a later run retries it.
+     */
+    private function release_cron_claim(int $nid): void
+    {
+        global $wpdb;
+
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+        $wpdb->query(
+            $wpdb->prepare(
+                'UPDATE ' . NETWORK_INTERNATIONAL_NGENIUS_TABLE
+                . " SET state = %s WHERE nid = %d AND state = %s AND payment_id = ''",
+                self::NGENIUS_STARTED,
+                $nid,
+                self::NGENIUS_CRON
+            )
+        );
+        wp_cache_delete('ngenius_order_' . $nid, 'ngenius_orders');
     }
 
     /**
@@ -223,6 +506,8 @@ class NetworkInternationalNgeniusGatewayPayment
         if (self::NGENIUS_AUTHORISED === $this->ngeniusState) {
             $message = 'Authorised Amount: ' . $order->get_formatted_order_total();
             $order->payment_complete();
+            // Nothing has been captured yet, so the order is not paid until the authorisation is captured.
+            $order->set_date_paid(null);
             $order->update_status($this->orderStatus[4]['status']);
             $order->add_order_note($message);
         }
@@ -248,7 +533,7 @@ class NetworkInternationalNgeniusGatewayPayment
                 $transaction_id = $apiProcessor->getTransactionId();
             }
             $message = 'Captured Amount: ' . $order->get_formatted_order_total(
-                ) . ' | Transaction ID: ' . $transaction_id;
+            ) . ' | Transaction ID: ' . $transaction_id;
             $order->payment_complete($transaction_id);
             $order->update_status($this->orderStatus[3]['status']);
             $order->add_order_note($message);
@@ -314,6 +599,9 @@ class NetworkInternationalNgeniusGatewayPayment
         include_once dirname(__FILE__) . '/request/class-network-international-ngenius-gateway-request-token.php';
         include_once dirname(__FILE__) . '/http/class-network-international-ngenius-gateway-http-fetch.php';
 
+        $log = wc_get_logger();
+        $ctx = ['source' => 'ngenius'];
+
         $gateway     = new NetworkInternationalNgeniusGateway();
         $order       = $this->fetch_order_by_reference($order_ref);
         $config       = new NetworkInternationalNgeniusGatewayConfig($gateway, $order);
@@ -323,8 +611,26 @@ class NetworkInternationalNgeniusGatewayPayment
         if ($token && !is_wp_error($token)) {
             $fetch_class = new NetworkInternationalNgeniusGatewayHttpFetch();
 
+            // Prefer the stored order_url (set at order creation time) so that
+            // refunds always hit the exact gateway endpoint the order belongs to,
+            // even if the plugin's API URL or outlet settings have since changed.
+            if (! empty($order->order_url)) {
+                $fetch_url = $order->order_url;
+                $log->debug(
+                    '[N-Genius] get_response_api: using stored order_url for fetch: ' . $fetch_url,
+                    $ctx
+                );
+            } else {
+                $fetch_url = $config->get_fetch_request_url($order_ref);
+                $log->debug(
+                    '[N-Genius] get_response_api: no stored order_url, using config fetch URL'
+                    . ' (outlet=' . $config->get_outlet_reference_id() . '): ' . $fetch_url,
+                    $ctx
+                );
+            }
+
             $transfer_class = new NgeniusHttpTransfer(
-                $config->get_fetch_request_url($order_ref),
+                $fetch_url,
                 $config->get_http_version(),
                 'GET'
             );
@@ -332,6 +638,27 @@ class NetworkInternationalNgeniusGatewayPayment
             $transfer_class->setPaymentHeaders($token);
 
             $response = $fetch_class->place_request($transfer_class);
+
+            // If the fetch failed (e.g. 404 "Entity not found") and we don't have a stored
+            // order_url, the order may have been created under different outlet settings.
+            // Try the alternative outlet (primary ↔ override) as a fallback.
+            if (is_wp_error($response) && empty($order->order_url)) {
+                $alt_outlet_ref = $config->should_use_outlet_override_ref()
+                    ? $gateway->get_option('outletRef')           // was using override → try primary
+                    : $gateway->get_option('outlet_override_ref'); // was using primary  → try override
+
+                if (!empty($alt_outlet_ref)) {
+                    $alt_fetch_url = $config->get_api_url()
+                        . sprintf('/transactions/outlets/%s/orders/%s', $alt_outlet_ref, $order_ref);
+                    $log->debug(
+                        '[N-Genius] get_response_api: primary outlet fetch failed, retrying with alt outlet: ' . $alt_fetch_url,
+                        $ctx
+                    );
+                    $alt_transfer = new NgeniusHttpTransfer($alt_fetch_url, $config->get_http_version(), 'GET');
+                    $alt_transfer->setPaymentHeaders($token);
+                    $response = $fetch_class->place_request($alt_transfer);
+                }
+            }
 
             return $this->result_validator($response);
         }
@@ -359,7 +686,7 @@ class NetworkInternationalNgeniusGatewayPayment
             }
         }
     }
-    public function fetch_orders(string $whereClause, array $params = []): array
+    public function fetch_orders(string $whereClause, array $params = [], bool $use_cache = true): array
     {
         global $wpdb;
 
@@ -368,9 +695,11 @@ class NetworkInternationalNgeniusGatewayPayment
         $cache_key = 'ngenius_orders_' . md5($whereClause . serialize($params));
         $cache_group = 'ngenius_orders';
 
-        $cached_results = wp_cache_get($cache_key, $cache_group);
-        if ($cached_results !== false) {
-            return $cached_results;
+        if ($use_cache) {
+            $cached_results = wp_cache_get($cache_key, $cache_group);
+            if ($cached_results !== false) {
+                return $cached_results;
+            }
         }
         // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- Table name is a safe constant.
         $sql = "SELECT * FROM {$table} WHERE {$whereClause}";
@@ -383,7 +712,9 @@ class NetworkInternationalNgeniusGatewayPayment
 
         $results = is_array($results) ? $results : [];
 
-        wp_cache_set($cache_key, $results, $cache_group, 3600);
+        if ($use_cache) {
+            wp_cache_set($cache_key, $results, $cache_group, 3600);
+        }
 
         return $results;
     }
@@ -440,12 +771,20 @@ class NetworkInternationalNgeniusGatewayPayment
         }
 
         // Perform the update operation
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+        $reference = $wpdb->get_var(
+            $wpdb->prepare('SELECT reference FROM ' . NETWORK_INTERNATIONAL_NGENIUS_TABLE . ' WHERE nid = %d', $nid)
+        );
+
         // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery
+        $data    = network_international_ngenius_filter_columns($data);
         $updated = $wpdb->update(NETWORK_INTERNATIONAL_NGENIUS_TABLE, $data, array('nid' => $nid));
 
-        // If the update is successful, delete the cache for this key
         if (false !== $updated) {
             wp_cache_delete($cache_key, 'ngenius_orders');
+            if (!empty($reference)) {
+                wp_cache_delete('ngenius_order_ref_' . md5($reference), 'ngenius_orders');
+            }
         }
 
         return false !== $updated;
@@ -460,28 +799,42 @@ class NetworkInternationalNgeniusGatewayPayment
     {
         wc_get_logger()->debug("N-GENIUS: Cron started");
 
+        // Uncached: a stale list would re-run orders that are already finished.
         $order_items = $this->fetch_orders(
-            "state = %s AND payment_id = '' AND DATE_ADD(created_at, INTERVAL 60 MINUTE) < NOW()",
-            [self::NGENIUS_STARTED]
+            "state = %s AND payment_id = '' AND DATE_ADD(created_at, INTERVAL 60 MINUTE) < NOW()"
+            . " ORDER BY created_at ASC, nid ASC LIMIT 5",
+            [self::NGENIUS_STARTED],
+            false
         );
         $log         = [];
         $embedded    = self::NGENIUS_EMBEDED;
         $cronSuccess = false;
         if (is_array($order_items)) {
             wc_get_logger()->debug("N-GENIUS: Found " . count($order_items) . " unprocessed order(s)");
-            $counter = 0;
 
             foreach ($order_items as $order_item) {
-                if ($counter >= 5) {
-                    wc_get_logger()->debug("N-GENIUS: Breaking loop at 5 orders to avoid timeout");
-                    break;
-                }
+                $nid     = (int) $order_item->nid;
+                $claimed = false;
+                $failed  = false;
+                $wc_order = null;
 
                 try {
                     wc_get_logger()->debug("N-GENIUS: Processing order #" . $order_item->order_id);
 
-                    $dataTable['state'] = 'CRON';
-                    $this->update_table($dataTable, $order_item->nid, true);
+                    if (!$this->claim_cron_row($nid)) {
+                        wc_get_logger()->debug(
+                            "N-GENIUS: Order #" . $order_item->order_id . " no longer pending, skipping"
+                        );
+                        continue;
+                    }
+                    $claimed = true;
+                    $wc_order = wc_get_order($order_item->order_id);
+                    if (!($wc_order instanceof WC_Order)) {
+                        wc_get_logger()->debug("N-GENIUS: Platform order not found, retiring nid " . $nid);
+                        $this->mark_cron_failed($nid);
+                        $claimed = false;
+                        continue;
+                    }
 
                     $order_ref     = $order_item->reference;
                     $result        = $this->get_response_api($order_ref);
@@ -490,28 +843,115 @@ class NetworkInternationalNgeniusGatewayPayment
                     if ($result && isset($result->$embedded->payment) && $responseArray) {
                         $apiProcessor = new ApiProcessor($responseArray);
                         wc_get_logger()->debug("N-GENIUS: State is " . $order_item->state);
-                        $action = $result->action ?? '';
+                        $action   = $result->action ?? '';
+                        $ksa_data = $this->extract_ksa_metadata($result);
 
                         if ($apiProcessor->isPaymentAbandoned()) {
-                            $order = $this->process_order($apiProcessor, $order_item, $action, true);
+                            $order = $this->process_order($apiProcessor, $order_item, $action, true, $ksa_data);
                         } else {
-                            $order = $this->process_order($apiProcessor, $order_item, $action);
+                            $order = $this->process_order($apiProcessor, $order_item, $action, false, $ksa_data);
                         }
 
-                        $log[] = $order->get_id();
+                        if ($order instanceof WC_Order) {
+                            $log[] = $order->get_id();
+                        } elseif (is_wp_error($order)) {
+                            $claimed = false;
+                        } else {
+                            $failed = true;
+                        }
                     } else {
                         wc_get_logger()->debug("N-GENIUS: Payment result not found");
                     }
-                } catch (Exception $e) {
+                } catch (\Throwable $e) {
                     wc_get_logger()->debug("N-GENIUS: Exception " . $e->getMessage());
+                    if ($this->is_invalid_reference_exception($e)) {
+                        $failed = true;
+                    }
                 }
-                $counter++;
+
+                if ($claimed) {
+                    if ($failed) {
+                        $retry_key = 'ngenius_cron_retries_' . $nid;
+                        $retries   = (int) get_transient($retry_key) + 1;
+
+                        if ($retries >= self::MAX_CRON_RETRIES) {
+                            wc_get_logger()->warning(
+                                "N-GENIUS: Order #" . $order_item->order_id . " reached max cron retries, marking CRON_FAILED",
+                                array('source' => 'ngenius')
+                            );
+                            $this->mark_cron_failed($nid, $wc_order instanceof WC_Order ? $wc_order : null);
+                            continue;
+                        }
+
+                        set_transient($retry_key, $retries, self::RETRY_TTL_SECONDS);
+                    }
+
+                    $this->release_cron_claim($nid);
+                }
             }
             $cronSuccess = wp_json_encode($log);
         }
         wc_get_logger()->debug("N-GENIUS: Cron ended");
 
         return $cronSuccess;
+    }
+
+    /**
+     * Extracts KSA wallet metadata from a raw N-Genius order response object.
+     *
+     * The fields `isSaudiPaymentEnabled` and `isSamsungPayV2` live at the top level
+     * of the order response. `maskedVirtualPan` lives inside the first payment entry's
+     * paymentMethod object.
+     *
+     * Returns an empty array when none of the fields are present (e.g. UAE orders /
+     * non-wallet payments) so callers can safely merge without errors.
+     *
+     * @param object $result Raw stdClass response from the N-Genius fetch API.
+     * @return array
+     */
+    private function extract_ksa_metadata(object $result): array
+    {
+        $ksa    = [];
+        $logger = wc_get_logger();
+        $ctx    = ['source' => 'ngenius'];
+
+        if (isset($result->isSaudiPaymentEnabled)) {
+            $ksa['is_saudi_payment_enabled'] = (int)(bool)$result->isSaudiPaymentEnabled;
+            $logger->debug(
+                'N-GENIUS KSA: isSaudiPaymentEnabled found – value: ' . ($ksa['is_saudi_payment_enabled'] ? 'true' : 'false'),
+                $ctx
+            );
+        } else {
+            $logger->debug('N-GENIUS KSA: isSaudiPaymentEnabled not present in response (non-KSA or unsupported order).', $ctx);
+        }
+
+        if (isset($result->isSamsungPayV2)) {
+            $ksa['is_samsung_pay_v2'] = (int)(bool)$result->isSamsungPayV2;
+            $logger->debug(
+                'N-GENIUS KSA: isSamsungPayV2 found – value: ' . ($ksa['is_samsung_pay_v2'] ? 'true' : 'false'),
+                $ctx
+            );
+        } else {
+            $logger->debug('N-GENIUS KSA: isSamsungPayV2 not present in response.', $ctx);
+        }
+
+        $embedded = self::NGENIUS_EMBEDED;
+        if (isset($result->$embedded->payment[0]->paymentMethod->maskedVirtualPan)) {
+            $ksa['masked_virtual_pan'] = (string)$result->$embedded->payment[0]->paymentMethod->maskedVirtualPan;
+            $logger->debug('N-GENIUS KSA: masked_virtual_pan=present', $ctx);
+        } else {
+            $logger->debug('N-GENIUS KSA: maskedVirtualPan not present in response (non-wallet payment).', $ctx);
+        }
+
+        // Log which KSA fields were present (for Samsung Pay / MADA debugging).
+        if (!empty($ksa)) {
+            $logger->debug(
+                'N-GENIUS KSA: fields_present=' . implode(',', array_keys($ksa)),
+                $ctx
+            );
+        }
+
+        return $ksa;
     }
 
     function objectToArray($obj)
@@ -533,5 +973,17 @@ class NetworkInternationalNgeniusGatewayPayment
 
         // Base case: return value if it's not an object or array
         return $obj;
+    }
+
+    /**
+     * Returns true only when the gateway exception clearly indicates an invalid or nonexistent
+     * order reference, so transient outages, timeouts, and auth errors do not burn retries.
+     */
+    private function is_invalid_reference_exception(\Throwable $e): bool
+    {
+        $message = strtolower($e->getMessage());
+
+        return str_contains($message, 'invalid order reference')
+            || str_contains($message, 'order not found');
     }
 }

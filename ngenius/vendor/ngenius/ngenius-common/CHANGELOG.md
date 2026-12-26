@@ -2,6 +2,38 @@
 
 All notable changes to this project will be documented in this file.
 
+## [[v1.4.2]](https://github.com/network-international/ngenius-common/releases/tag/v1.4.2)
+
+#### Fixed
+
+- **Fixed** `NgeniusHTTPCommon::placeRequest()` waiting indefinitely when the gateway does not answer; every request now
+  has a 10-second connection time limit and a 30-second overall time limit, exposed as
+  `NgeniusHTTPCommon::CONNECT_TIMEOUT_SECONDS` and `NgeniusHTTPCommon::REQUEST_TIMEOUT_SECONDS`.
+- **Fixed** connection failures and timeouts escaping `NgeniusHTTPCommon::placeRequest()` as an uncaught exception; the
+  error message is now returned, as it already was for other request errors.
+
+## [[v1.4.1]](https://github.com/network-international/ngenius-common/releases/tag/v1.4.1)
+
+#### Fixed
+
+- **Fixed** `RefundProcessor::extractUrl()` raising an undefined property error for payments without a `state`; a
+  missing state now falls through to the `cnp:refund` link lookups, so the refund URL can still be resolved.
+
+## [[v1.4.0]](https://github.com/network-international/ngenius-common/releases/tag/v1.4.0)
+
+#### Added
+
+- **Added** support for additional wallet pathways.
+- **Added** `PARTIALLY_CAPTURED` to shared success state definitions.
+
+#### Changed
+
+- **Prioritised** `cnp:refund` action over `cnp:cancel` for KSA card capture states.
+
+#### Fixed
+
+- **Fixed** KSA region handling for full/partial captures, voids, and refunds.
+
 ## [[v1.3.0]](https://github.com/network-international/ngenius-common/releases/tag/v1.3.0)
 
 - Added invoice API compatibility.

@@ -2,12 +2,19 @@
   "name": "ngenius/woocommerce",
   "type": "composer-plugin",
   "require": {
-    "ngenius/ngenius-common": "v1.3.0",
-    "symfony/deprecation-contracts": "^2.5"
+    "ngenius/ngenius-common": "v1.4.2",
+    "symfony/deprecation-contracts": "^2.5",
+    "ext-mbstring": "*"
   },
   "config": {
     "platform": {
-      "php": "8.0"
+      "php": "8.3"
     }
+  },
+  "require-dev": {
+    "phpunit/phpunit": "^9.6 || ^10.5"
+  },
+  "scripts": {
+    "test": "phpunit"
   }
 }

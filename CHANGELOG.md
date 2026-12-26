@@ -1,5 +1,52 @@
 # Changelog
 
+## [1.4.0](https://github.com/network-international/ngenius-woocommerce-plugin/releases/tag/1.4.0)
+
+### Added
+
+- **KSA onboarding**: Added a dedicated KSA self-onboarding link to the gateway settings.
+- **KSA wallet metadata**: Extracted and stored Saudi payment, Samsung Pay v2, and masked virtual PAN details on N-Genius transactions for initial payment, callback, and capture flows, without errors when those fields are absent.
+- **KSA void**: Enabled void of authorised SAR orders, sending the full authorised amount in the request body, while UAE voids continue to send an empty body.
+- **AFT (Account Funding Transaction) support** for cross-border payments:
+  - New admin settings (Enable AFT, Purpose of Payment fallback up to 12 characters, PayFac Name up to 25 characters) in the classic settings form.
+  - Checkout fields (Recipient Name required, Purpose of Payment optional) on classic checkout and WooCommerce Blocks checkout.
+  - Client-side and server-side validation for Recipient Name.
+  - Persistence of AFT fields as order meta (`_ngenius_aft_recipient_name`, `_ngenius_aft_purpose`).
+  - `AFT_Helper` utility that builds the `aftInternationalData` payload (sender/recipient details, purpose, PayFac name, account-owner name segments) with correct field length limits and name parsing.
+  - Automatic injection of `aftInternationalData` into Authorize, Purchase, and Sale request bodies when AFT is enabled.
+  - Requires the `ext-mbstring` PHP extension.
+  - Shows "Transaction was declined due to missing additional information required for a crossborder transaction" to the shopper, and records it on the order, when the gateway declines an AFT for missing cross-border data.
+
+### Changed
+
+- **UAE onboarding**: Pointed the UAE "get started" link in the gateway settings to the new Network International self-onboarding production URL.
+- Raised the minimum PHP version to 8.3 and confirmed compatibility with PHP 8.4. On older PHP versions the plugin now shows an admin notice and does not load, instead of stopping the whole site.
+- Updated the bundled N-Genius common library to v1.4.2. Requests to the payment gateway now stop after 10 seconds if no connection can be made and after 30 seconds in total, and a failed capture shows its reason in the admin notice.
+- When a refund, capture or void request gets no readable reply from the payment gateway, the merchant is now told that it may still have been applied and to check the transaction in the N-Genius portal before retrying.
+- Blocks payment method registration now surfaces `aft_enabled` and renders the AFT fields + payment-processing validation when enabled.
+- Classic checkout enqueues a dedicated JS helper only when AFT is enabled and the page is not using the Blocks checkout.
+
+### Fixed
+
+- The database migration is only recorded as complete once all columns exist, so it is retried if it fails. The original N-Genius order URL is now stored (new `order_url` column) so refunds use the endpoint the order was created on.
+- Resolved KSA refund URL construction for captured orders and purchase refunds, including nested refund payloads, without regressing UAE refunds.
+- Prevented duplicate void API calls and displayed an admin notice when an authorisation has already been voided.
+- Mapped successful voids to the reversed authorisation order state.
+- **Duplicate order completion**: Prevented concurrent return-callback and cron requests from completing the same WooCommerce order twice by taking a per-order database lock and skipping processing when the payment outcome has already been recorded.
+- **Purchase refunds**: Fixed refunds for purchase transactions failing with "Failed! Method Not Allowed".
+- **Outlet override on return**: The return callback and the pending-order check now read the order currency correctly, so orders paid through the override outlet are fetched from that outlet and their status is updated. A gateway fetch error on return now shows a notice instead of an error page.
+- **Pending-order cron**: The scheduled check now claims each order before processing it and checks the least recently checked orders first, so orders that keep failing no longer stop newer pending orders from being checked. Orders deleted in WooCommerce are retired without calling the gateway, and an order whose reference the gateway reports as invalid is retired after five checks and left Pending with an order note for manual review.
+- **Pending-order cron retries**: On sites with a persistent object cache (Redis or Memcached), the scheduled check now always reads a fresh list of pending orders, and an order whose check fails (for example, no reply from the gateway or an access token failure) is returned to the queue and checked again on a later run instead of staying pending indefinitely.
+- **Partial order updates**: If updating an order fails after the payment has been checked, the order is no longer processed again by the cron or a reloaded return page. It gets an order note asking the merchant to check the payment in the N-Genius portal, and the shopper sees a notice.
+- **Late returns after cancellation**: A return callback with a confirmed payment (captured, purchased or authorised) now completes an order that the 60-minute abandoned-order check had already cancelled.
+- **Cart after a cancelled payment**: Shoppers, including guests, who cancel on the N-Genius payment page now get their cart back.
+- **Gateway connection errors**: Capture, void and refund now show a clear message when the gateway cannot issue an access token, instead of stopping with an error.
+- Important security updates. We recommend that all merchants update.
+- **API Key field**: The API Key on the settings page is now a password field and the saved key is no longer sent back to the page. Leaving the field empty keeps the saved key; entering a new key replaces it.
+- **Outlet Reference ID**: Saving the settings with an empty Outlet Reference ID now keeps the saved outlet and shows "Invalid Reference ID", instead of leaving the store without an outlet.
+- **Order screen**: The N-Genius Online box with the payment ID is now shown on the order screen of stores that use High-Performance Order Storage.
+- **Authorised orders**: An order that is only authorised no longer carries a paid date. The paid date is set when the authorisation is captured.
+
 ## [1.3.7](https://github.com/network-international/ngenius-woocommerce-plugin/releases/tag/1.3.7)
 
 ### Technical
